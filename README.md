@@ -1,16 +1,16 @@
 # taskloom
 
-Lightweight in-memory background job processing for Go.
-
-Taskloom runs jobs on a bounded queue with a fixed worker pool. It focuses on a small API, clear lifecycle rules, and predictable shutdown behavior.
+A small in-memory job queue for Go. It runs jobs with a fixed number of workers and a bounded queue.
 
 ## Install
 
-```bash
-go get github.com/eendale/taskloom
+```sh
+go get github.com/endale-dev/taskloom
 ```
 
-## Quick start
+Requires Go 1.22 or newer. No external dependencies.
+
+## Use
 
 ```go
 package main
@@ -19,54 +19,52 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/eendale/taskloom"
+	"github.com/endale-dev/taskloom"
 )
 
 func main() {
-	p, err := taskloom.New(taskloom.Config{Workers: 2, Capacity: 64})
+	p, err := taskloom.New(taskloom.Config{Workers: 2, Capacity: 16})
 	if err != nil {
 		panic(err)
 	}
 	if err := p.Start(); err != nil {
 		panic(err)
 	}
-	defer p.Close()
 
-	_ = p.Go(func(ctx context.Context) error {
-		fmt.Println("hello from a job")
+	if err := p.Go(func(ctx context.Context) error {
+		fmt.Println("hello")
 		return nil
-	})
-
-	_ = p.Wait(context.Background())
+	}); err != nil {
+		panic(err)
+	}
+	if err := p.Shutdown(context.Background()); err != nil {
+		panic(err)
+	}
 }
 ```
 
-## API highlights
+Run the full example with `go run ./examples/basic`.
 
-| Method | Behavior |
-|--------|----------|
-| `Go` / `Submit` | Non-blocking enqueue; `ErrQueueFull` when saturated |
-| `GoWait` / `SubmitWait` | Block until queued, context done, or shutdown |
-| `Wait` | Wait for accepted jobs without shutting down |
-| `StartContext` | Derive job contexts from a parent context |
-| `Close` / `Shutdown` | Drain work; `Shutdown` may drop the queue on deadline |
+## API
 
-Defaults: `Workers` → `runtime.NumCPU()`, `Capacity` → 64. Optional: `JobTimeout`, `ErrorHandler`.
+- `Submit(Job)` and `Go(func(context.Context) error)` enqueue without blocking. They return `ErrQueueFull` when the queue is full.
+- `SubmitWait(ctx, Job)` and `GoWait(ctx, func(context.Context) error)` wait for queue space, cancellation, or shutdown.
+- `Wait(ctx)` waits until currently pending work finishes. New submissions can begin after it returns.
+- `Shutdown(ctx)` stops new submissions and drains the queue. If its context expires, it cancels running jobs and drops work still in the queue. It waits for running jobs to return.
+- `Close()` drains work without a deadline. It is safe to defer before `Start`.
+- `Stats()` returns counters and an approximate live snapshot of queued and running jobs.
 
-## Behavior
+`Workers` defaults to `runtime.NumCPU()` and `Capacity` defaults to 64 when set to zero or less. `JobTimeout` is optional; a negative value makes `New` return `ErrInvalidConfig`. `StartContext` derives job contexts from a parent context. Cancelling that context cancels running jobs but does not close the processor.
 
-- **Submit success** means accepted into memory only — not durable.
-- **Job errors / panics** are counted, optionally reported via `ErrorHandler`, and never stop the processor.
-- **Shutdown** with a deadline drops remaining queued jobs (`Stats.Dropped`) and cancels in-flight work; it still waits for in-flight `Run` calls to return.
-- Jobs must observe their context. No exactly-once guarantee.
+Job errors and panics increment `Failed` and are passed to the optional `ErrorHandler`. The handler runs on a worker, so it should return promptly and must not wait on the same processor. Jobs should honor context cancellation, especially when using a shutdown deadline.
 
-## Tests
+Accepted jobs live only in memory. There is no persistence, retry, or scheduling.
 
-```bash
+## Check
+
+```sh
 go test ./...
 go test -race ./...
 ```
 
-## Status
-
-In-memory processor only. Retries, persistence, and scheduling are out of scope for now.
+MIT licensed. See [LICENSE](LICENSE).
