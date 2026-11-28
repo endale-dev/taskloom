@@ -120,7 +120,6 @@ func TestQueueFull(t *testing.T) {
 	block := make(chan struct{})
 	release := make(chan struct{})
 
-	// Occupy the worker.
 	if err := p.Submit(Func(func(ctx context.Context) error {
 		close(block)
 		<-release
@@ -135,7 +134,6 @@ func TestQueueFull(t *testing.T) {
 		t.Fatal("blocking job did not start")
 	}
 
-	// Fill the queue.
 	if err := p.Submit(Func(func(ctx context.Context) error { return nil })); err != nil {
 		t.Fatalf("Submit queued job: %v", err)
 	}
@@ -520,5 +518,100 @@ func TestStartContextCancel(t *testing.T) {
 	case <-sawCancel:
 	case <-time.After(2 * time.Second):
 		t.Fatal("job context was not cancelled")
+	}
+}
+
+func TestInvalidConfig(t *testing.T) {
+	if _, err := New(Config{JobTimeout: -time.Second}); err != ErrInvalidConfig {
+		t.Fatalf("New = %v, want ErrInvalidConfig", err)
+	}
+}
+
+func TestNilFunc(t *testing.T) {
+	p := startProcessor(t, Config{Workers: 1})
+	if err := p.Submit(Func(nil)); err != ErrNilJob {
+		t.Fatalf("Submit = %v, want ErrNilJob", err)
+	}
+	if err := p.SubmitWait(context.Background(), Func(nil)); err != ErrNilJob {
+		t.Fatalf("SubmitWait = %v, want ErrNilJob", err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestShutdownUnblocksWaitingSubmit(t *testing.T) {
+	p := startProcessor(t, Config{Workers: 1, Capacity: 1})
+	started := make(chan struct{})
+	release := make(chan struct{})
+	if err := p.Go(func(context.Context) error {
+		close(started)
+		<-release
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err := p.Go(func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	submitted := make(chan error, 1)
+	go func() {
+		submitted <- p.GoWait(context.Background(), func(context.Context) error { return nil })
+	}()
+	shut := make(chan error, 1)
+	go func() {
+		shut <- p.Shutdown(context.Background())
+	}()
+	if err := <-submitted; err != ErrClosed {
+		t.Fatalf("GoWait = %v, want ErrClosed", err)
+	}
+	close(release)
+	if err := <-shut; err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+}
+
+func TestConcurrentWaitAndSubmit(t *testing.T) {
+	p := startProcessor(t, Config{Workers: 4, Capacity: 16})
+	var accepted atomic.Int64
+	var ran atomic.Int64
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				err := p.GoWait(context.Background(), func(context.Context) error {
+					ran.Add(1)
+					return nil
+				})
+				if err != nil {
+					t.Errorf("GoWait: %v", err)
+					return
+				}
+				accepted.Add(1)
+			}
+		}()
+	}
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				if err := p.Wait(context.Background()); err != nil {
+					t.Errorf("Wait: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if err := p.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if ran.Load() != accepted.Load() {
+		t.Fatalf("ran = %d, accepted = %d", ran.Load(), accepted.Load())
 	}
 }

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/eendale/taskloom"
+	"github.com/endale-dev/taskloom"
 )
 
 func main() {

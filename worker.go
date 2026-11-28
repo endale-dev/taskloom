@@ -9,10 +9,20 @@ func (p *Processor) worker() {
 	defer p.workerWG.Done()
 
 	for job := range p.queue {
-		p.inFlight.Add(1)
+		p.mu.Lock()
+		dropping := p.dropping
+		if !dropping {
+			p.inFlight.Add(1)
+		}
+		p.mu.Unlock()
+		if dropping {
+			p.dropped.Add(1)
+			p.finishPending()
+			continue
+		}
 		p.runJob(job)
 		p.inFlight.Add(-1)
-		p.jobWG.Done()
+		p.finishPending()
 	}
 }
 
